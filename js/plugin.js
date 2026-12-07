@@ -18,22 +18,28 @@ eagle.onPluginCreate(async (plugin) => {
 	})
 
 	const mainView = document.getElementById('mainView');
+	const pickerView = document.getElementById('pickerView');
 	const settingsOverlay = document.getElementById('settingsOverlay');
 
 	const toggleSettings = () => {
 		const isOpen = settingsOverlay.classList.toggle('open');
 		mainView.style.display = isOpen ? 'none' : '';
+		pickerView.style.display = isOpen ? 'none' : '';
 	};
 
 	document.addEventListener("keydown", (e) => {
 		if (e.key === "Escape") {
 			if (settingsOverlay.classList.contains('open')) {
 				toggleSettings();
+			} else if (!pickerView.hidden) {
+				closePicker();
 			} else {
 				window.close();
 			}
 		}
 	})
+
+	document.getElementById('pickerDownload').addEventListener('click', downloadSelected);
 
 	document.getElementById('settingsButton').addEventListener('click', toggleSettings);
 
@@ -167,37 +173,150 @@ async function downloadAndImport() {
 				return;
 			}
 
-			statusEl.textContent = 'Downloading video...';
-
 			const caption = data.caption
 				?.replace(/https?:\/\/\S+/gi, '')
 				.replace(/\s{2,}/g, ' ')
 				.trim();
 
-			const options = {
-				name: caption || "Twitter Video",
-				website: url,
-				tags: ["twitter"],
-			};
+			// Older API responses only have video_url
+			const videos = data.videos?.length ? data.videos : [{ video_url: data.video_url }];
 
-			if (localStorage.getItem('saveToCurrentFolder') === 'true') {
-				const selectedFolders = await eagle.folder.getSelected();
-				if (selectedFolders.length > 0) {
-					options.folders = [selectedFolders[0].id];
-				}
+			if (videos.length > 1) {
+				statusEl.textContent = '';
+				openPicker({
+					url,
+					caption,
+					videos: videos.map((video, i) => ({ ...video, number: i + 1 })),
+				});
+				return;
 			}
 
-			await eagle.item.addFromURL(data.video_url, options);
-
-			statusEl.textContent = 'Video imported successfully!';
-			urlInput.value = '';
-
-			if (localStorage.getItem('autoClose') === 'true') {
-				setTimeout(() => window.close(), 1000);
-			}
+			await importVideos({ url, caption, videos });
 
 	} catch (error) {
 			returnError('Could not connect to the server, please try again');
 			console.error('Error:', error);
+	}
+}
+
+// Download currently being picked in the multi-video picker
+let pendingDownload = null;
+
+function openPicker(download) {
+	pendingDownload = download;
+
+	const thumbs = document.getElementById('pickerThumbs');
+	thumbs.replaceChildren(...download.videos.map(createThumb));
+	updatePickerButton();
+
+	document.getElementById('mainView').hidden = true;
+	document.getElementById('pickerView').hidden = false;
+	thumbs.querySelector('input')?.focus();
+}
+
+function closePicker() {
+	pendingDownload = null;
+	document.getElementById('pickerView').hidden = true;
+	document.getElementById('mainView').hidden = false;
+	document.getElementById('twitterUrl').focus();
+}
+
+function createThumb(video) {
+	const label = document.createElement('label');
+	label.className = 'thumb';
+	label.title = `Video ${video.number}`;
+
+	const input = document.createElement('input');
+	input.type = 'checkbox';
+	input.checked = true;
+	input.value = video.number;
+	input.setAttribute('aria-label', `Video ${video.number}`);
+	input.addEventListener('change', updatePickerButton);
+
+	const frame = document.createElement('span');
+	frame.className = 'thumb-frame';
+
+	if (video.thumbnail) {
+		const img = document.createElement('img');
+		img.src = video.thumbnail;
+		img.alt = '';
+		img.draggable = false;
+		frame.append(img);
+	}
+
+	const check = document.createElement('span');
+	check.className = 'thumb-check';
+
+	const index = document.createElement('span');
+	index.className = 'thumb-index';
+	index.textContent = video.number;
+
+	frame.append(check, index);
+	label.append(input, frame);
+	return label;
+}
+
+function getSelectedVideos() {
+	const checked = document.querySelectorAll('#pickerThumbs input:checked');
+	const numbers = new Set([...checked].map((input) => Number(input.value)));
+	return pendingDownload.videos.filter((video) => numbers.has(video.number));
+}
+
+function updatePickerButton() {
+	const count = getSelectedVideos().length;
+	const button = document.getElementById('pickerDownload');
+	button.disabled = count === 0;
+	button.querySelector('span').textContent = count > 0 ? `Download ${count}` : 'Download';
+}
+
+async function downloadSelected() {
+	const download = { ...pendingDownload, videos: getSelectedVideos() };
+	if (download.videos.length === 0) return;
+
+	closePicker();
+
+	try {
+		await importVideos(download);
+	} catch (error) {
+		returnError('Could not import the videos, please try again');
+		console.error('Error:', error);
+	}
+}
+
+async function importVideos({ url, caption, videos }) {
+	const statusEl = document.getElementById('status');
+	const urlInput = document.getElementById('twitterUrl');
+	const name = caption || "Twitter Video";
+
+	const options = {
+		website: url,
+		tags: ["twitter"],
+	};
+
+	if (localStorage.getItem('saveToCurrentFolder') === 'true') {
+		const selectedFolders = await eagle.folder.getSelected();
+		if (selectedFolders.length > 0) {
+			options.folders = [selectedFolders[0].id];
+		}
+	}
+
+	for (const [i, video] of videos.entries()) {
+		statusEl.textContent = videos.length > 1
+			? `Downloading video ${i + 1} of ${videos.length}...`
+			: 'Downloading video...';
+
+		await eagle.item.addFromURL(video.video_url, {
+			...options,
+			name: video.number ? `${name} #${video.number}` : name,
+		});
+	}
+
+	statusEl.textContent = videos.length > 1
+		? `${videos.length} videos imported successfully!`
+		: 'Video imported successfully!';
+	urlInput.value = '';
+
+	if (localStorage.getItem('autoClose') === 'true') {
+		setTimeout(() => window.close(), 1000);
 	}
 }
