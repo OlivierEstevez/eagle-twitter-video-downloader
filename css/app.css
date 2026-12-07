@@ -313,6 +313,10 @@ button:hover {
   margin-top: 0;
 }
 
+.picker > label {
+  margin-bottom: 12px;
+}
+
 .picker-row {
   display: flex;
   align-items: center;
